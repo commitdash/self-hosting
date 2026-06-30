@@ -1,0 +1,87 @@
+# CommitDash platform — standalone deployment (pulls published images).
+#
+#   1. cp env/postgres.env.example  env/postgres.env
+#      cp env/backend.env.example   env/backend.env
+#      cp env/frontend.env.example  env/frontend.env
+#      # then fill in secrets in each file
+#   2. docker compose -f platform/docker-compose.yml up -d
+#
+# Pin a version by exporting TAG (e.g. TAG=1.4.0); defaults to `latest`.
+# Requires `docker login ghcr.io` with a token that can read the packages.
+#
+# The backend runs `prisma migrate deploy` on boot, so env/backend.env must set
+# DIRECT_DATABASE_URL (equal to DATABASE_URL when no pooler is used).
+
+name: commitdash
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    env_file:
+      - ./env/postgres.env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - commitdash
+
+  backend:
+    image: ghcr.io/commitdash/commitdash-backend:${TAG:-latest}
+    command:
+      - sh
+      - -c
+      - npx prisma migrate deploy --schema prisma/schema.prisma && node dist/main
+    env_file:
+      - ./env/backend.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - require("http").get("http://localhost:3000/organizations",res=>process.exit(res.statusCode<500?0:1)).on("error",()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - commitdash
+
+  frontend:
+    image: ghcr.io/commitdash/commitdash-frontend:${TAG:-latest}
+    env_file:
+      - ./env/frontend.env
+    ports:
+      - "3001:3001"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - require("http").get("http://localhost:3001",res=>process.exit(res.statusCode<500?0:1)).on("error",()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - commitdash
+
+volumes:
+  postgres_data:
+
+networks:
+  commitdash:
+    driver: bridge

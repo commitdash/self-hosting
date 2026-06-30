@@ -1,0 +1,37 @@
+# CommitDash Agent — Docker Swarm stack (pulls a published image).
+#
+#   cp env/agent.env.example env/agent.env   # then fill in your values
+#   export TAG=1.4.0                          # optional; defaults to `latest`
+#   docker stack deploy -c agent/commitdash-agent-stack.yml --with-registry-auth commitdash-agent
+#
+# The Swarm CLI expands `env_file` at deploy time. The node must be able to
+# pull from ghcr.io (run `docker login ghcr.io` first, or pass --with-registry-auth).
+# Keep replicas at 1: the agent is a single-writer poller and the platform
+# rejects concurrent per-org ingestion with HTTP 429.
+
+version: "3.8"
+
+services:
+  agent:
+    image: ghcr.io/commitdash/commitdash-agent:${TAG:-latest}
+    env_file:
+      - ./env/agent.env
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    healthcheck:
+      test:
+        - CMD
+        - sh
+        - -c
+        - "wget -qO- http://localhost:8080/actuator/health | grep -q UP"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        order: stop-first

@@ -1,0 +1,104 @@
+# CommitDash platform — Docker Swarm stack (pulls published images).
+#
+#   cp env/postgres.env.example env/postgres.env   # then fill secrets
+#   cp env/backend.env.example  env/backend.env
+#   cp env/frontend.env.example env/frontend.env
+#   export TAG=1.4.0                                # optional; defaults to latest
+#   docker stack deploy -c platform/commitdash-stack.yml --with-registry-auth commitdash
+#
+# Notes:
+# - The Swarm CLI expands `env_file` at deploy time, so the same templates under
+#   deploy/env/ drive both the standalone Compose and this stack. (The app reads
+#   plain env vars; file-based Swarm `secrets` would need an entrypoint shim, so
+#   they are intentionally not used here.)
+# - Swarm ignores `depends_on`; the backend retries `migrate deploy` until
+#   Postgres is reachable, and dependents recover via restart_policy + healthchecks.
+# - Default topology is a single backend with APP_ROLE=all. To scale, see
+#   the README "Scaling" section (web + worker + ingest + PgBouncer).
+
+version: "3.8"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    env_file:
+      - ./env/postgres.env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - commitdash
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      placement:
+        constraints:
+          - node.role == manager
+
+  backend:
+    image: ghcr.io/commitdash/commitdash-backend:${TAG:-latest}
+    command:
+      - sh
+      - -c
+      - npx prisma migrate deploy --schema prisma/schema.prisma && node dist/main
+    env_file:
+      - ./env/backend.env
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - require("http").get("http://localhost:3000/organizations",res=>process.exit(res.statusCode<500?0:1)).on("error",()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - commitdash
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: start-first
+
+  frontend:
+    image: ghcr.io/commitdash/commitdash-frontend:${TAG:-latest}
+    env_file:
+      - ./env/frontend.env
+    ports:
+      - "3001:3001"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - require("http").get("http://localhost:3001",res=>process.exit(res.statusCode<500?0:1)).on("error",()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - commitdash
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 10s
+      update_config:
+        order: start-first
+
+volumes:
+  postgres_data:
+
+networks:
+  commitdash:
+    driver: overlay
